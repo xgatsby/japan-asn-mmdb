@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-import bisect, gzip, ipaddress, os
+import bisect,gzip,ipaddress,os
 from collections import defaultdict
 from pathlib import Path
-MIN_PEERS=int(os.getenv("MIN_RIS_PEERS","2"))
-jp=[]
+MIN_PEERS=int(os.getenv("MIN_RIS_PEERS","2")); jp=[]
 for line in Path("work/jp_ipv4_consensus.txt").read_text().splitlines():
  s=line.strip()
  if s and not s.startswith("#"):
@@ -36,18 +35,20 @@ for line in Path("work/asn.txt").read_text(errors="replace").splitlines():
   except ValueError: pass
 out=[]
 for route,asn in clean:
- lo,hi=int(route.network_address),int(route.broadcast_address)
- i=max(0,bisect.bisect_right(starts,lo)-1)
+ lo,hi=int(route.network_address),int(route.broadcast_address); i=max(0,bisect.bisect_right(starts,lo)-1)
  while i<len(jp):
   j=jp[i]; a,b=int(j.network_address),int(j.broadcast_address)
   if a>hi: break
   x,y=max(lo,a),min(hi,b)
   if x<=y:
-   for part in ipaddress.summarize_address_range(ipaddress.IPv4Address(x),ipaddress.IPv4Address(y)):
-    out.append((part,asn,orgs.get(asn,"")))
+   for part in ipaddress.summarize_address_range(ipaddress.IPv4Address(x),ipaddress.IPv4Address(y)): out.append((part,asn,orgs.get(asn,"")))
   i+=1
 if len(out)<10000: raise SystemExit(f"Too few Japan ASN records: {len(out)}")
+seen={}
+for n,a,_ in out:
+ if n in seen and seen[n]!=a: raise SystemExit(f"Conflicting origin for {n}: {seen[n]} vs {a}")
+ seen[n]=a
 out.sort(key=lambda x:(x[0].prefixlen,int(x[0].network_address)))
 with open("work/asn_records.tsv","w") as f:
  for n,a,o in out: f.write(f"{n}\t{a}\t{o.replace(chr(9),' ')}\n")
-print(f"Japan CIDRs={len(jp)} RIS rows={rows} MOAS excluded={len(ambiguous)} records={len(out)}")
+print(f"Japan CIDRs={len(jp)} RIS rows={rows} multi-origin prefixes excluded={len(ambiguous)} records={len(out)}")
