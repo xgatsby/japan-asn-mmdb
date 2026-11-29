@@ -49,23 +49,29 @@ jobs:
           go run scripts/write_mmdb.go work/asn_records.tsv dist/ASN.mmdb
           test -s dist/ASN.mmdb
           test "$(wc -c < dist/ASN.mmdb)" -gt 1024
-      - name: Validate MMDB reader
+      - name: Validate MMDB reader and sample mapping
         run: |
           set -euo pipefail
+          go get github.com/oschwald/maxminddb-golang@v1.13.1
           cat > work/validate.go <<'GO'
           package main
-          import("fmt";"net";"os";"github.com/oschwald/maxminddb-golang")
+          import("bufio";"fmt";"net";"os";"strconv";"strings";"github.com/oschwald/maxminddb-golang")
           func main(){
+            if len(os.Args)!=3 { panic("usage: validate mmdb records.tsv") }
             db,e:=maxminddb.Open(os.Args[1]);if e!=nil{panic(e)};defer db.Close()
-            if db.Metadata.DatabaseType!="GeoLite2-ASN"{panic("wrong database type")}
+            if db.Metadata.DatabaseType!="GeoLite2-ASN" || db.Metadata.IPVersion!=4 { panic("unexpected MMDB metadata") }
+            f,e:=os.Open(os.Args[2]);if e!=nil{panic(e)};defer f.Close()
+            sc:=bufio.NewScanner(f);if !sc.Scan(){panic("empty records")}
+            p:=strings.SplitN(sc.Text(),"\t",3);if len(p)!=3{panic("bad sample row")}
+            ip,_,e:=net.ParseCIDR(p[0]);if e!=nil{panic(e)}
+            want,e:=strconv.ParseUint(p[1],10,32);if e!=nil{panic(e)}
             var rec map[string]interface{}
-            if e:=db.Lookup(net.ParseIP("1.1.1.1"),&rec);e!=nil{panic(e)}
-            fmt.Printf("MMDB readable: type=%s ip_version=%d\n",db.Metadata.DatabaseType,db.Metadata.IPVersion)
+            if e=db.Lookup(ip,&rec);e!=nil{panic(e)}
+            if fmt.Sprint(rec["autonomous_system_number"])!=fmt.Sprint(want){panic("sample ASN lookup mismatch")}
+            fmt.Printf("MMDB valid: type=%s ip_version=%d sample=%s ASN=%d\n",db.Metadata.DatabaseType,db.Metadata.IPVersion,ip,want)
           }
           GO
-          go mod init mmdb-validator
-          go get github.com/oschwald/maxminddb-golang@v1.13.1
-          go run work/validate.go dist/ASN.mmdb
+          go run work/validate.go dist/ASN.mmdb work/asn_records.tsv
           python3 - <<'PY'
           import ipaddress
           from pathlib import Path
@@ -74,9 +80,9 @@ jobs:
           if len(rows)<10000: raise SystemExit("too few records")
           for p,a,_ in rows:
               n=ipaddress.ip_network(p,strict=True)
-              if n.version!=4 or not any(n.subnet_of(j) or j.subnet_of(n) for j in jp): raise SystemExit(f"prefix outside JP scope: {n}")
+              if n.version!=4 or not any(n.subnet_of(j) for j in jp): raise SystemExit(f"prefix not contained in JP scope: {n}")
               if not 1<=int(a)<=4294967295: raise SystemExit(f"invalid ASN: {a}")
-          print(f"Scope validation passed: {len(rows)} records")
+          print(f"Strict Japan-scope validation passed: {len(rows)} records")
           PY
           sha256sum dist/ASN.mmdb > dist/ASN.mmdb.sha256
           cp work/asn_records.tsv dist/ASN.records.tsv
