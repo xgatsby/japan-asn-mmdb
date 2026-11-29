@@ -38,7 +38,7 @@ with gzip.open("work/riswhoisdump.IPv4.gz", "rt", encoding="utf-8") as source:
         value = line.strip()
         if not value or value.startswith(("%", "#")):
             continue
-        columns = value.split("\\t")
+        columns = value.split("\t")
         if len(columns) < 3:
             raise SystemExit(f"Unknown RIS dump schema at line {line_number}: {value[:160]!r}")
         origin_text, prefix_text, peers_text = (column.strip() for column in columns[:3])
@@ -48,7 +48,7 @@ with gzip.open("work/riswhoisdump.IPv4.gz", "rt", encoding="utf-8") as source:
         except Exception as error:
             raise SystemExit(f"Invalid RIS row {line_number}: {error}") from error
 
-        origin_tokens = [token for token in re.split(r"[,\\s]+", origin_text) if token]
+        origin_tokens = [token for token in re.split(r"[,\s]+", origin_text) if token]
         if not origin_tokens or any(
             re.fullmatch(r"(?:AS)?[0-9]+", token, flags=re.IGNORECASE) is None
             for token in origin_tokens
@@ -124,8 +124,8 @@ records = sorted(best.items(), key=lambda item: (
 ))
 with open("work/asn_records.tsv", "w", encoding="utf-8") as output:
     for network, (_, asn, organization) in records:
-        safe_name = organization.replace("\\t", " ").replace("\\n", " ")
-        output.write(f"{network}\\t{asn}\\t{safe_name}\\n")
+        safe_name = organization.replace("\t", " ").replace("\n", " ")
+        output.write(f"{network}\t{asn}\t{safe_name}\n")
 
 print(
     f"Japan CIDRs={len(jp)} RIS rows={rows} "
