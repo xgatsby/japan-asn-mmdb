@@ -16,7 +16,7 @@ The GitHub Actions workflow is manual-only:
 - Output: `ASN.mmdb`, `ASN.mmdb.sha256`, and auditable `ASN.records.tsv`
 - Output is published only after parsing, MMDB reader, sample lookup, and Japan-scope checks pass.
 
-The workflow excludes prefixes when the source data exposes more than one origin ASN for the same prefix. It does not infer an ASN from registry country or from GeoIP data.
+The workflow excludes prefixes when the source data exposes more than one origin ASN for the same prefix. When clipped Japan-scope records collide, the most-specific source BGP route takes precedence, matching longest-prefix routing behavior. It does not infer an ASN from registry country or from GeoIP data.
 
 ## Important limitations
 
