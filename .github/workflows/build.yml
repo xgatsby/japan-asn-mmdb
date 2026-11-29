@@ -5,7 +5,7 @@ on:
       min_ris_peers:
         description: Minimum RIS peer visibility
         required: true
-        default: "2"
+        default: 2
         type: number
 permissions:
   contents: write
