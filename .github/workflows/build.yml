@@ -46,7 +46,7 @@ jobs:
         run: |
           set -euo pipefail
           go mod init japan-asn-mmdb-builder
-          go get github.com/maxmind/mmdbwriter/v2@v1.2.0
+          go get github.com/maxmind/mmdbwriter@v1.2.0
           go run scripts/write_mmdb.go work/asn_records.tsv dist/ASN.mmdb
           test -s dist/ASN.mmdb
           test "$(wc -c < dist/ASN.mmdb)" -gt 1024
