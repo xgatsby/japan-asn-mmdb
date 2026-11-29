@@ -12,6 +12,11 @@ MIN_PEERS = int(os.getenv("MIN_RIS_PEERS", "2"))
 if not 1 <= MIN_PEERS <= 1000:
     raise SystemExit("MIN_RIS_PEERS must be between 1 and 1000")
 
+AS_SET_RE = re.compile(
+    r"\{\s*(?:(?:AS)?[0-9]+)(?:[\s,]+(?:AS)?[0-9]+)*\s*\}",
+    flags=re.IGNORECASE,
+)
+
 jp = []
 for line in Path("work/jp_ipv4_consensus.txt").read_text().splitlines():
     value = line.strip()
@@ -30,9 +35,12 @@ for previous, current in zip(jp, jp[1:]):
         raise SystemExit(f"Overlapping Japan scope CIDRs: {previous} and {current}")
 starts = [int(n.network_address) for n in jp]
 
-# Official RISwhois dump rows: origin-AS<TAB>prefix<TAB>num-ris-peers.
+# RISwhois rows: origin-AS<TAB>prefix<TAB>num-ris-peers.
+# AS_SET origins (curly-brace notation) are excluded conservatively because
+# they do not identify one unambiguous origin ASN.
 routes = defaultdict(set)
 rows = 0
+as_set_rows = 0
 with gzip.open("work/riswhoisdump.IPv4.gz", "rt", encoding="utf-8") as source:
     for line_number, line in enumerate(source, 1):
         value = line.strip()
@@ -48,6 +56,17 @@ with gzip.open("work/riswhoisdump.IPv4.gz", "rt", encoding="utf-8") as source:
         except Exception as error:
             raise SystemExit(f"Invalid RIS row {line_number}: {error}") from error
 
+        if route.version != 4 or peers < 0:
+            raise SystemExit(f"Invalid RIS values at line {line_number}")
+
+        if peers < MIN_PEERS:
+            continue
+
+        rows += 1
+        if AS_SET_RE.fullmatch(origin_text):
+            as_set_rows += 1
+            continue
+
         origin_tokens = [token for token in re.split(r"[,\s]+", origin_text) if token]
         if not origin_tokens or any(
             re.fullmatch(r"(?:AS)?[0-9]+", token, flags=re.IGNORECASE) is None
@@ -56,16 +75,10 @@ with gzip.open("work/riswhoisdump.IPv4.gz", "rt", encoding="utf-8") as source:
             raise SystemExit(f"Invalid origin field at RIS line {line_number}: {origin_text!r}")
         origins = [int(re.sub(r"(?i)^AS", "", token)) for token in origin_tokens]
 
-        if (
-            route.version != 4
-            or any(not 1 <= asn <= 4294967295 for asn in origins)
-            or peers < 0
-        ):
-            raise SystemExit(f"Invalid RIS values at line {line_number}")
+        if any(not 1 <= asn <= 4294967295 for asn in origins):
+            raise SystemExit(f"Invalid origin ASN at RIS line {line_number}")
 
-        if peers >= MIN_PEERS:
-            routes[route].update(origins)
-            rows += 1
+        routes[route].update(origins)
 
 if rows < 100000:
     raise SystemExit(f"RIS dump unexpectedly small: {rows} accepted rows")
@@ -109,7 +122,7 @@ for route, asn in clean:
                 previous = best.get(part)
                 if previous is None or candidate[0] > previous[0]:
                     best[part] = candidate
-                elif candidate[0] == previous[0] and candidate[1] != previous[1]:
+                elif candidate[0] == previous[0] and candidate[1] != asn:
                     raise SystemExit(
                         f"Equal-specificity ASN conflict for {part}: "
                         f"AS{previous[1]} vs AS{asn}"
@@ -128,7 +141,7 @@ with open("work/asn_records.tsv", "w", encoding="utf-8") as output:
         output.write(f"{network}\t{asn}\t{safe_name}\n")
 
 print(
-    f"Japan CIDRs={len(jp)} RIS rows={rows} "
+    f"Japan CIDRs={len(jp)} RIS rows={rows} AS_SET rows excluded={as_set_rows} "
     f"multi-origin prefixes excluded={len(ambiguous)} "
     f"output records={len(records)}"
 )
