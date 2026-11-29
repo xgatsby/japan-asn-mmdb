@@ -62,8 +62,11 @@ jobs:
             db,e:=maxminddb.Open(os.Args[1]);if e!=nil{panic(e)};defer db.Close()
             if db.Metadata.DatabaseType!="GeoLite2-ASN" || db.Metadata.IPVersion!=4 { panic("unexpected MMDB metadata") }
             f,e:=os.Open(os.Args[2]);if e!=nil{panic(e)};defer f.Close()
-            sc:=bufio.NewScanner(f);if !sc.Scan(){panic("empty records")}
-            p:=strings.SplitN(sc.Text(),"\t",3);if len(p)!=3{panic("bad sample row")}
+            sc:=bufio.NewScanner(f);sample:=""
+            for sc.Scan(){sample=sc.Text()}
+            if e:=sc.Err();e!=nil{panic(e)}
+            if sample==""{panic("empty records")}
+            p:=strings.SplitN(sample,"\t",3);if len(p)!=3{panic("bad sample row")}
             ip,_,e:=net.ParseCIDR(p[0]);if e!=nil{panic(e)}
             want,e:=strconv.ParseUint(p[1],10,32);if e!=nil{panic(e)}
             var rec map[string]interface{}
