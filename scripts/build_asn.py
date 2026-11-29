@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+import bisect, gzip, ipaddress, os
+from collections import defaultdict
+from pathlib import Path
+MIN_PEERS=int(os.getenv("MIN_RIS_PEERS","2"))
+jp=[]
+for line in Path("work/jp_ipv4_consensus.txt").read_text().splitlines():
+ s=line.strip()
+ if s and not s.startswith("#"):
+  n=ipaddress.ip_network(s,strict=True)
+  if n.version!=4: raise SystemExit("IPv6 in IPv4 source")
+  jp.append(n)
+if not 10000<=len(jp)<=20000: raise SystemExit(f"Unexpected JP CIDRs: {len(jp)}")
+jp=sorted(set(jp),key=lambda n:int(n.network_address)); starts=[int(n.network_address) for n in jp]
+routes=defaultdict(set); rows=0
+with gzip.open("work/riswhoisdump.IPv4.gz","rt",encoding="utf-8") as f:
+ for ln,line in enumerate(f,1):
+  s=line.strip()
+  if not s or s.startswith(("%","#")): continue
+  c=s.split("\t")
+  if len(c)<3: raise SystemExit(f"Unknown RIS schema line {ln}: {s[:100]!r}")
+  try:
+   asn=int(c[0].strip().upper().removeprefix("AS")); net=ipaddress.ip_network(c[1].strip(),strict=True); peers=int(c[2].strip())
+  except Exception as e: raise SystemExit(f"Bad RIS row {ln}: {e}")
+  if net.version!=4 or not 1<=asn<=4294967295 or peers<0: raise SystemExit(f"Bad values line {ln}")
+  if peers>=MIN_PEERS: routes[net].add(asn); rows+=1
+if rows<100000: raise SystemExit(f"RIS dump too small: {rows}")
+ambiguous={n for n,a in routes.items() if len(a)!=1}
+clean=[(n,next(iter(a))) for n,a in routes.items() if len(a)==1]
+if len(clean)<50000: raise SystemExit(f"Too few unique-origin routes: {len(clean)}")
+orgs={}
+for line in Path("work/asn.txt").read_text(errors="replace").splitlines():
+ p=line.split(None,1)
+ if len(p)==2 and p[0].upper().startswith("AS"):
+  try: orgs[int(p[0][2:])]=p[1].strip()
+  except ValueError: pass
+out=[]
+for route,asn in clean:
+ lo,hi=int(route.network_address),int(route.broadcast_address)
+ i=max(0,bisect.bisect_right(starts,lo)-1)
+ while i<len(jp):
+  j=jp[i]; a,b=int(j.network_address),int(j.broadcast_address)
+  if a>hi: break
+  x,y=max(lo,a),min(hi,b)
+  if x<=y:
+   for part in ipaddress.summarize_address_range(ipaddress.IPv4Address(x),ipaddress.IPv4Address(y)):
+    out.append((part,asn,orgs.get(asn,"")))
+  i+=1
+if len(out)<10000: raise SystemExit(f"Too few Japan ASN records: {len(out)}")
+out.sort(key=lambda x:(x[0].prefixlen,int(x[0].network_address)))
+with open("work/asn_records.tsv","w") as f:
+ for n,a,o in out: f.write(f"{n}\t{a}\t{o.replace(chr(9),' ')}\n")
+print(f"Japan CIDRs={len(jp)} RIS rows={rows} MOAS excluded={len(ambiguous)} records={len(out)}")
