@@ -6,7 +6,7 @@ on:
         description: Minimum RIS peer visibility
         required: true
         default: "2"
-        type: string
+        type: number
 permissions:
   contents: write
 concurrency:
@@ -35,8 +35,9 @@ jobs:
           gzip -t work/riswhoisdump.IPv4.gz
           test -s work/jp_ipv4_consensus.txt
           test -s work/asn.txt
-          echo "MIN_RIS_PEERS=${{ inputs.min_ris_peers }}" >> "$GITHUB_ENV"
       - name: Parse routes and intersect Japan scope
+        env:
+          MIN_RIS_PEERS: ${{ inputs.min_ris_peers }}
         run: |
           set -euo pipefail
           python3 scripts/build_asn.py
@@ -73,16 +74,26 @@ jobs:
           GO
           go run work/validate.go dist/ASN.mmdb work/asn_records.tsv
           python3 - <<'PY'
+          import bisect
           import ipaddress
           from pathlib import Path
-          jp=[ipaddress.ip_network(x.strip()) for x in Path("work/jp_ipv4_consensus.txt").read_text().splitlines() if x.strip() and not x.lstrip().startswith("#")]
+          jp=[ipaddress.ip_network(x.strip(),strict=True) for x in Path("work/jp_ipv4_consensus.txt").read_text().splitlines() if x.strip() and not x.lstrip().startswith("#")]
+          jp.sort(key=lambda n:int(n.network_address))
+          starts=[int(n.network_address) for n in jp]
           rows=[x.split("\t",2) for x in Path("work/asn_records.tsv").read_text().splitlines()]
           if len(rows)<10000: raise SystemExit("too few records")
-          for p,a,_ in rows:
+          seen=set()
+          for row in rows:
+              if len(row)!=3: raise SystemExit("malformed ASN TSV row")
+              p,a,_=row
               n=ipaddress.ip_network(p,strict=True)
-              if n.version!=4 or not any(n.subnet_of(j) for j in jp): raise SystemExit(f"prefix not contained in JP scope: {n}")
+              if n.version!=4: raise SystemExit(f"non-IPv4 output: {n}")
+              i=bisect.bisect_right(starts,int(n.network_address))-1
+              if i<0 or not n.subnet_of(jp[i]): raise SystemExit(f"prefix outside Japan scope: {n}")
               if not 1<=int(a)<=4294967295: raise SystemExit(f"invalid ASN: {a}")
-          print(f"Strict Japan-scope validation passed: {len(rows)} records")
+              if n in seen: raise SystemExit(f"duplicate output prefix: {n}")
+              seen.add(n)
+          print(f"Strict Japan-scope validation passed: {len(rows)} unique records")
           PY
           sha256sum dist/ASN.mmdb > dist/ASN.mmdb.sha256
           cp work/asn_records.tsv dist/ASN.records.tsv
