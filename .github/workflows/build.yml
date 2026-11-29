@@ -1,0 +1,94 @@
+name: Build Japan ASN MMDB
+on:
+  workflow_dispatch:
+    inputs:
+      min_ris_peers:
+        description: Minimum RIS peer visibility
+        required: true
+        default: "2"
+        type: string
+permissions:
+  contents: write
+concurrency:
+  group: japan-asn-mmdb
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24.x"
+          cache: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Fetch inputs
+        run: |
+          set -euo pipefail
+          mkdir -p work dist
+          curl --fail --location --retry 3 https://raw.githubusercontent.com/xgatsby/japan-geoip-consensus/main/jp_ipv4_consensus.txt -o work/jp_ipv4_consensus.txt
+          curl --fail --location --retry 3 https://www.ris.ripe.net/dumps/riswhoisdump.IPv4.gz -o work/riswhoisdump.IPv4.gz
+          curl --fail --location --retry 3 https://ftp.ripe.net/ripe/asnames/asn.txt -o work/asn.txt
+          gzip -t work/riswhoisdump.IPv4.gz
+          test -s work/jp_ipv4_consensus.txt
+          test -s work/asn.txt
+          echo "MIN_RIS_PEERS=${{ inputs.min_ris_peers }}" >> "$GITHUB_ENV"
+      - name: Parse routes and intersect Japan scope
+        run: |
+          set -euo pipefail
+          python3 scripts/build_asn.py
+          test -s work/asn_records.tsv
+      - name: Build MMDB
+        run: |
+          set -euo pipefail
+          go mod init japan-asn-mmdb-builder
+          go get github.com/maxmind/mmdbwriter/v2@v1.2.0
+          go run scripts/write_mmdb.go work/asn_records.tsv dist/ASN.mmdb
+          test -s dist/ASN.mmdb
+          test "$(wc -c < dist/ASN.mmdb)" -gt 1024
+      - name: Validate MMDB reader
+        run: |
+          set -euo pipefail
+          cat > work/validate.go <<'GO'
+          package main
+          import("fmt";"net";"os";"github.com/oschwald/maxminddb-golang")
+          func main(){
+            db,e:=maxminddb.Open(os.Args[1]);if e!=nil{panic(e)};defer db.Close()
+            if db.Metadata.DatabaseType!="GeoLite2-ASN"{panic("wrong database type")}
+            var rec map[string]interface{}
+            if e:=db.Lookup(net.ParseIP("1.1.1.1"),&rec);e!=nil{panic(e)}
+            fmt.Printf("MMDB readable: type=%s ip_version=%d\n",db.Metadata.DatabaseType,db.Metadata.IPVersion)
+          }
+          GO
+          go mod init mmdb-validator
+          go get github.com/oschwald/maxminddb-golang@v1.13.1
+          go run work/validate.go dist/ASN.mmdb
+          python3 - <<'PY'
+          import ipaddress
+          from pathlib import Path
+          jp=[ipaddress.ip_network(x.strip()) for x in Path("work/jp_ipv4_consensus.txt").read_text().splitlines() if x.strip() and not x.lstrip().startswith("#")]
+          rows=[x.split("\t",2) for x in Path("work/asn_records.tsv").read_text().splitlines()]
+          if len(rows)<10000: raise SystemExit("too few records")
+          for p,a,_ in rows:
+              n=ipaddress.ip_network(p,strict=True)
+              if n.version!=4 or not any(n.subnet_of(j) or j.subnet_of(n) for j in jp): raise SystemExit(f"prefix outside JP scope: {n}")
+              if not 1<=int(a)<=4294967295: raise SystemExit(f"invalid ASN: {a}")
+          print(f"Scope validation passed: {len(rows)} records")
+          PY
+          sha256sum dist/ASN.mmdb > dist/ASN.mmdb.sha256
+          cp work/asn_records.tsv dist/ASN.records.tsv
+          sha256sum dist/ASN.records.tsv > dist/ASN.records.tsv.sha256
+      - name: Publish validated files
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          install -m 0644 dist/ASN.mmdb ./ASN.mmdb
+          install -m 0644 dist/ASN.mmdb.sha256 ./ASN.mmdb.sha256
+          install -m 0644 dist/ASN.records.tsv ./ASN.records.tsv
+          install -m 0644 dist/ASN.records.tsv.sha256 ./ASN.records.tsv.sha256
+          git add ASN.mmdb ASN.mmdb.sha256 ASN.records.tsv ASN.records.tsv.sha256
+          if git diff --cached --quiet; then echo "No output changes"; else git commit -m "build: update Japan ASN MMDB"; git push; fi
